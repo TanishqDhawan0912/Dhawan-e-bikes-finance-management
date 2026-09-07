@@ -1,5 +1,5 @@
 /**
- * Backfill nameNormalized on existing customers and rebuild the Customer indexes
+ * Backfill nameNormalized/placeNormalized on existing customers and rebuild indexes
  * so a customer's identity is uniquely the (mobileNormalized, nameNormalized) pair
  * instead of mobileNormalized alone (which merged different people sharing a mobile
  * number, e.g. a family, into a single customer record).
@@ -22,6 +22,8 @@ function normalizeName(input) {
     .replace(/\s+/g, " ");
 }
 
+const normalizePlace = normalizeName;
+
 async function run() {
   const uri = process.env.MONGO_URI?.trim();
   if (!uri) {
@@ -37,13 +39,20 @@ async function run() {
   for await (const doc of cursor) {
     matched += 1;
     const nameNormalized = normalizeName(doc.name);
-    if (doc.nameNormalized !== nameNormalized) {
-      await Customer.updateOne({ _id: doc._id }, { $set: { nameNormalized } });
+    const placeNormalized = normalizePlace(doc.place);
+    if (
+      doc.nameNormalized !== nameNormalized ||
+      doc.placeNormalized !== placeNormalized
+    ) {
+      await Customer.updateOne(
+        { _id: doc._id },
+        { $set: { nameNormalized, placeNormalized } },
+      );
       modified += 1;
     }
   }
   console.log(
-    `[migrate:customer-identity] Backfilled nameNormalized: matched=${matched}, modified=${modified}`,
+    `[migrate:customer-identity] Backfilled normalized customer fields: matched=${matched}, modified=${modified}`,
   );
 
   // Drop the old single-field unique index on mobileNormalized if present, and

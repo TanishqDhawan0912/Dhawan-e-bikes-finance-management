@@ -67,7 +67,9 @@ function normalizeName(input) {
     .replace(/\s+/g, " ");
 }
 
-async function upsertCustomerFromJobcardPayload(payload) {
+  const normalizePlace = normalizeName;
+
+async function upsertCustomerFromJobcardPayload(payload, customerId = null) {
   const name = cleanText(payload?.customerName);
   const place = cleanText(payload?.place);
   const mobile = cleanText(payload?.mobile);
@@ -87,14 +89,18 @@ async function upsertCustomerFromJobcardPayload(payload) {
     warrantyDateValue.toUpperCase() === "NA" ? "" : warrantyDateValue;
   const scootyModel = cleanText(payload?.ebikeDetails);
 
-  // Match on both name and mobile so different people sharing a mobile
-  // number (e.g. a family) are kept as distinct customer records.
+  // Jobcard edits must update the customer already linked to the jobcard,
+  // even when the customer changes their name or mobile number.
+  const filter = customerId
+    ? { _id: customerId }
+    : { mobileNormalized, nameNormalized };
   const customer = await Customer.findOneAndUpdate(
-    { mobileNormalized, nameNormalized },
+    filter,
     {
       $set: {
         name,
         place,
+        placeNormalized: normalizePlace(place),
         mobile,
         mobileNormalized,
         nameNormalized,
@@ -105,7 +111,7 @@ async function upsertCustomerFromJobcardPayload(payload) {
     },
     {
       new: true,
-      upsert: true,
+      upsert: !customerId,
       setDefaultsOnInsert: true,
       runValidators: true,
     },
@@ -1513,7 +1519,18 @@ const createJobcard = async (req, res) => {
 // @access  Public
 const getJobcards = async (req, res) => {
   try {
-    const { status, jobcardType, customerId, updatedSince } = req.query;
+    const {
+      status,
+      jobcardType,
+      customerId,
+      updatedSince,
+      page,
+      limit,
+      searchName,
+      searchMobile,
+      searchPlace,
+      date,
+    } = req.query;
     const filter = {};
 
     if (status) {
@@ -1523,6 +1540,18 @@ const getJobcards = async (req, res) => {
     if (customerId) {
       filter.customer = customerId;
     }
+
+    const addContainsFilter = (field, value) => {
+      const search = String(value || "").trim();
+      if (!search) return;
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      filter[field] = new RegExp(escaped, "i");
+    };
+
+    addContainsFilter("customerName", searchName);
+    addContainsFilter("mobile", searchMobile);
+    addContainsFilter("place", searchPlace);
+    if (date) filter.date = String(date).trim();
 
     if (jobcardType) {
       // Match jobcards where jobcardType contains the filter (handles "service, replacement" etc.)
@@ -1543,12 +1572,40 @@ const getJobcards = async (req, res) => {
       filter.updatedAt = { $gte: since };
     }
 
-    const jobcards = await Jobcard.find(filter)
-      .sort({ createdAt: -1 })
-      .populate("parts.spareId", "name sku")
-      .populate("customer", "name place mobile mobileNormalized");
+    const isPaginated = page !== undefined || limit !== undefined;
+    if (!isPaginated) {
+      const jobcards = await Jobcard.find(filter)
+        .sort({ createdAt: -1 })
+        .populate("parts.spareId", "name sku")
+        .populate("customer", "name place mobile mobileNormalized");
+      return res.json(jobcards);
+    }
 
-    res.json(jobcards);
+    const pageNumber = Math.max(1, Number.parseInt(page, 10) || 1);
+    const pageSize = Math.min(
+      50,
+      Math.max(1, Number.parseInt(limit, 10) || 25),
+    );
+    const rows = await Jobcard.find(filter)
+      .select(
+        "jobcardNumber jobcardType customer customerName place mobile date warrantyType warrantyDate parts totalAmount labour discount paidAmount paymentMode paymentHistory pendingAmount status createdAt updatedAt details",
+      )
+      .sort({ createdAt: -1, _id: -1 })
+      .skip((pageNumber - 1) * pageSize)
+      .limit(pageSize + 1)
+      .lean();
+
+    const hasMore = rows.length > pageSize;
+    if (hasMore) rows.pop();
+
+    return res.json({
+      data: rows,
+      pagination: {
+        page: pageNumber,
+        limit: pageSize,
+        hasMore,
+      },
+    });
   } catch (error) {
     console.error("Error getting jobcards:", error);
     res.status(500).json({ message: "Server error", error: error.message });
@@ -1591,28 +1648,33 @@ const updateJobcard = async (req, res) => {
       return res.status(404).json({ message: "Jobcard not found" });
     }
 
-    const customer = await upsertCustomerFromJobcardPayload({
-      customerName:
-        jobcardData.customerName !== undefined
-          ? jobcardData.customerName
-          : existing.customerName,
-      place:
-        jobcardData.place !== undefined ? jobcardData.place : existing.place,
-      mobile:
-        jobcardData.mobile !== undefined ? jobcardData.mobile : existing.mobile,
-      warrantyType:
-        jobcardData.warrantyType !== undefined
-          ? jobcardData.warrantyType
-          : existing.warrantyType,
-      warrantyDate:
-        jobcardData.warrantyDate !== undefined
-          ? jobcardData.warrantyDate
-          : existing.warrantyDate,
-      ebikeDetails:
-        jobcardData.ebikeDetails !== undefined
-          ? jobcardData.ebikeDetails
-          : existing.ebikeDetails,
-    });
+    const customer = await upsertCustomerFromJobcardPayload(
+      {
+        customerName:
+          jobcardData.customerName !== undefined
+            ? jobcardData.customerName
+            : existing.customerName,
+        place:
+          jobcardData.place !== undefined ? jobcardData.place : existing.place,
+        mobile:
+          jobcardData.mobile !== undefined
+            ? jobcardData.mobile
+            : existing.mobile,
+        warrantyType:
+          jobcardData.warrantyType !== undefined
+            ? jobcardData.warrantyType
+            : existing.warrantyType,
+        warrantyDate:
+          jobcardData.warrantyDate !== undefined
+            ? jobcardData.warrantyDate
+            : existing.warrantyDate,
+        ebikeDetails:
+          jobcardData.ebikeDetails !== undefined
+            ? jobcardData.ebikeDetails
+            : existing.ebikeDetails,
+      },
+      existing.customer || null,
+    );
     if (customer) {
       jobcardData.customer = customer._id;
       jobcardData.customerName = customer.name;

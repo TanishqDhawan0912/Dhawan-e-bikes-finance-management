@@ -21,6 +21,8 @@ function normalizeName(input) {
     .replace(/\s+/g, " ");
 }
 
+  const normalizePlace = normalizeName;
+
 function escapeRegex(input) {
   return String(input).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -124,6 +126,7 @@ const upsertCustomer = async (req, res) => {
         $set: {
           name,
           place,
+          placeNormalized: normalizePlace(place),
           mobile,
           mobileNormalized,
           nameNormalized,
@@ -160,22 +163,38 @@ const upsertCustomer = async (req, res) => {
 const getCustomers = async (req, res) => {
   try {
     const { search } = req.query;
+    const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 25));
     const filter = {};
 
     if (search) {
-      const s = String(search).trim();
-      const mobileDigits = normalizeMobile(s);
-      const mobileRegex = buildMobileRegex(mobileDigits);
+      const normalizedSearch = normalizeName(search);
+      const mobileDigits = normalizeMobile(search);
+      const searchRegex = new RegExp(`^${escapeRegex(normalizedSearch)}`);
       filter.$or = [
-        { name: { $regex: s, $options: "i" } },
-        { place: { $regex: s, $options: "i" } },
+        { nameNormalized: searchRegex },
+        { placeNormalized: searchRegex },
       ];
-      if (mobileRegex) {
-        filter.$or.push({ mobile: { $regex: mobileRegex } });
+      if (mobileDigits) {
+        filter.$or.push({ mobileNormalized: new RegExp(`^${escapeRegex(mobileDigits)}`) });
       }
     }
 
-    const customers = await Customer.find(filter).sort({ createdAt: -1 });
+    const customers = await Customer.find(filter)
+      .select("_id name place mobile customerType warrantyStatus warrantyDate scootyModel createdAt")
+      .sort({ createdAt: -1, _id: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit + 1)
+      .lean();
+    const hasMore = customers.length > limit;
+    customers.splice(limit);
+
+    if (hasPagination) {
+      return res.json({ customers, page, limit, hasMore });
+    }
+
+    // Preserve the legacy array response for older API consumers.
     res.json(customers);
   } catch (error) {
     console.error("Error getting customers:", error);
@@ -207,6 +226,7 @@ const updateCustomer = async (req, res) => {
         $set: {
           name,
           place,
+          placeNormalized: normalizePlace(place),
           mobile,
           mobileNormalized,
           nameNormalized,
@@ -229,6 +249,24 @@ const updateCustomer = async (req, res) => {
         message: "A customer with this name and mobile already exists",
       });
     }
+    res.status(500).json({ message: "Server error", error: error.message });
+  }
+};
+
+const deleteCustomer = async (req, res) => {
+  try {
+    const customer = await Customer.findByIdAndUpdate(
+      req.params.id,
+      { $set: { isDeleted: true } },
+      { new: true },
+    );
+    if (!customer) {
+      return res.status(404).json({ message: "Customer not found" });
+    }
+
+    res.json({ success: true, message: "Customer deleted successfully" });
+  } catch (error) {
+    console.error("Error deleting customer:", error);
     res.status(500).json({ message: "Server error", error: error.message });
   }
 };
@@ -301,6 +339,7 @@ const updateScootyModel = async (req, res) => {
 module.exports = {
   upsertCustomer,
   updateCustomer,
+  deleteCustomer,
   getCustomers,
   getCustomerJobcards,
   getCustomerHistoryById,

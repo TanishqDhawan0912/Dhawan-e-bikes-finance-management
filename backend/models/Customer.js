@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const softDeletePlugin = require("./plugins/softDelete");
 
 const customerSchema = new mongoose.Schema(
   {
@@ -11,6 +12,12 @@ const customerSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
+    },
+    placeNormalized: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      index: true,
     },
     mobile: {
       type: String,
@@ -60,11 +67,15 @@ const customerSchema = new mongoose.Schema(
 
 customerSchema.index({ name: 1, place: 1 });
 customerSchema.index({ createdAt: -1 });
+customerSchema.index({ nameNormalized: 1, createdAt: -1 });
+customerSchema.index({ placeNormalized: 1, createdAt: -1 });
+customerSchema.index({ mobileNormalized: 1, createdAt: -1 });
 // A customer's identity is the combination of mobile number and name.
 customerSchema.index(
   { mobileNormalized: 1, nameNormalized: 1 },
   { unique: true },
 );
+customerSchema.plugin(softDeletePlugin);
 
 const Customer =
   mongoose.models.Customer || mongoose.model("Customer", customerSchema);

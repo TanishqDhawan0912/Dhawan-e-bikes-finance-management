@@ -419,6 +419,8 @@ jobcardSchema.plugin(softDeletePlugin);
 
 jobcardSchema.index({ createdAt: 1 });
 jobcardSchema.index({ updatedAt: 1 });
+jobcardSchema.index({ status: 1, createdAt: -1 });
+jobcardSchema.index({ status: 1, date: 1, createdAt: -1 });
 jobcardSchema.index({ customer: 1, createdAt: -1 });
 
 // Assign jobcard number via atomic per-day sequence (see allocateJobcardSuffix.js).

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import JobcardPrintView from "../../components/JobcardPrintView";
 import DatePicker from "../../components/DatePicker";
@@ -16,6 +16,12 @@ export default function AllJobcards() {
   const [searchMobile, setSearchMobile] = useState("");
   const [searchPlace, setSearchPlace] = useState("");
   const [filterDate, setFilterDate] = useState("");
+  const [appliedFilters, setAppliedFilters] = useState({
+    name: "",
+    mobile: "",
+    place: "",
+    date: "",
+  });
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [password, setPassword] = useState("");
   const [passwordError, setPasswordError] = useState("");
@@ -26,6 +32,9 @@ export default function AllJobcards() {
   const [selectedJobcard, setSelectedJobcard] = useState(null);
   const [printingJobcard, setPrintingJobcard] = useState(null);
   const [returnPath, setReturnPath] = useState("");
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const requestSequence = useRef(0);
 
   useEffect(() => {
     const selectedFromNavigation = location.state?.selectedJobcard;
@@ -43,78 +52,101 @@ export default function AllJobcards() {
   }, [location.pathname, location.state, navigate]);
 
   useEffect(() => {
-    fetchFinalizedJobcards();
-  }, [filterType]);
+    const timer = window.setTimeout(() => {
+      setAppliedFilters((current) => {
+        const next = {
+          name: searchName.trim(),
+          mobile: searchMobile.trim(),
+          place: searchPlace.trim(),
+          date: filterDate,
+        };
+        if (
+          current.name === next.name &&
+          current.mobile === next.mobile &&
+          current.place === next.place &&
+          current.date === next.date
+        ) {
+          return current;
+        }
+        return next;
+      });
+    }, 1000);
 
-  const fetchFinalizedJobcards = async () => {
+    return () => window.clearTimeout(timer);
+  }, [searchName, searchMobile, searchPlace, filterDate]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      fetchFinalizedJobcards(1, false);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [
+    filterType,
+    appliedFilters,
+    location.state?.customerId,
+  ]);
+
+  const fetchFinalizedJobcards = async (page = 1, append = false) => {
+    const requestId = ++requestSequence.current;
     try {
-      setLoading(true);
-      const filter =
-        filterType === "all"
-          ? "status=finalized"
-          : `status=finalized&jobcardType=${filterType}`;
+      if (append) setLoadingMore(true);
+      else setLoading(true);
+      const params = new URLSearchParams({
+        status: "finalized",
+        page: String(page),
+        limit: "25",
+      });
+      if (filterType !== "all") params.set("jobcardType", filterType);
+      if (appliedFilters.name) params.set("searchName", appliedFilters.name);
+      if (appliedFilters.mobile)
+        params.set("searchMobile", appliedFilters.mobile);
+      if (appliedFilters.place)
+        params.set("searchPlace", appliedFilters.place);
+      if (appliedFilters.date) params.set("date", appliedFilters.date);
       const customerFilter = location.state?.customerId
-        ? `&customerId=${encodeURIComponent(location.state.customerId)}`
+        ? location.state.customerId
         : "";
-      const response = await fetchWithRetry(
-        `/jobcards?${filter}${customerFilter}`,
-      );
+      if (customerFilter) params.set("customerId", customerFilter);
+      const response = await fetchWithRetry(`/jobcards?${params.toString()}`);
       if (!response.ok) {
         throw new Error("Failed to fetch finalized jobcards");
       }
-      const data = await response.json();
-      setJobcards(data);
+      const result = await response.json();
+      if (requestId !== requestSequence.current) return;
+      const rows = Array.isArray(result) ? result : result.data || [];
+      setJobcards((current) => (append ? [...current, ...rows] : rows));
+      setHasMore(Boolean(result.pagination?.hasMore));
     } catch (error) {
+      if (requestId !== requestSequence.current) return;
       console.error("Error fetching finalized jobcards:", error);
       alert(`Error loading jobcards: ${error.message}`);
     } finally {
-      setLoading(false);
+      if (requestId === requestSequence.current) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
   };
 
   const filteredJobcards = useMemo(() => {
-    let filtered = [...jobcards];
-
-    if (searchName.trim()) {
-      const q = searchName.toLowerCase().trim();
-      filtered = filtered.filter((jc) =>
-        jc.customerName?.toLowerCase().includes(q),
-      );
-    }
-
-    if (searchMobile.trim()) {
-      const raw = searchMobile.trim();
-      const digitsOnly = raw.replace(/\D/g, "");
-      filtered = filtered.filter((jc) => {
-        const m = String(jc.mobile ?? "");
-        if (digitsOnly.length > 0) {
-          return m.replace(/\D/g, "").includes(digitsOnly);
-        }
-        return m.toLowerCase().includes(raw.toLowerCase());
-      });
-    }
-
-    if (searchPlace.trim()) {
-      const q = searchPlace.toLowerCase().trim();
-      filtered = filtered.filter((jc) =>
-        String(jc.place ?? "")
-          .toLowerCase()
-          .includes(q),
-      );
-    }
-
-    if (filterDate) {
-      filtered = filtered.filter((jc) => jc.date === filterDate);
-    }
-
-    return filtered;
-  }, [jobcards, searchName, searchMobile, searchPlace, filterDate]);
+    return jobcards;
+  }, [jobcards]);
 
   const hasActiveSearchFilters =
     Boolean(searchName.trim()) ||
     Boolean(searchMobile.trim()) ||
     Boolean(searchPlace.trim()) ||
     Boolean(filterDate);
+  const hasAppliedSearchFilters = Object.values(appliedFilters).some(Boolean);
+
+  const applyFilters = () => {
+    setAppliedFilters({
+      name: searchName.trim(),
+      mobile: searchMobile.trim(),
+      place: searchPlace.trim(),
+      date: filterDate,
+    });
+  };
 
   const formatDate = (dateString) => {
     if (!dateString) return "N/A";
@@ -689,37 +721,60 @@ export default function AllJobcards() {
               </div>
             </div>
           </div>
-          {hasActiveSearchFilters && (
-            <div
-              style={{
-                marginTop: "1rem",
-                display: "flex",
-                justifyContent: "flex-end",
-              }}
-            >
+          <div
+            style={{
+              marginTop: "1rem",
+              display: "flex",
+              justifyContent: "flex-end",
+              gap: "0.5rem",
+            }}
+          >
               <button
                 type="button"
-                onClick={() => {
-                  setSearchName("");
-                  setSearchMobile("");
-                  setSearchPlace("");
-                  setFilterDate("");
-                }}
+                onClick={applyFilters}
                 style={{
                   padding: "0.5rem 1rem",
                   fontSize: "0.875rem",
                   fontWeight: 500,
                   borderRadius: "0.375rem",
-                  border: "1px solid #d1d5db",
-                  backgroundColor: "#ffffff",
-                  color: "#374151",
+                  border: "1px solid #2563eb",
+                  backgroundColor: "#2563eb",
+                  color: "#ffffff",
                   cursor: "pointer",
                 }}
               >
-                Clear Filters
+                Search
               </button>
-            </div>
-          )}
+              {(hasActiveSearchFilters || hasAppliedSearchFilters) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchName("");
+                    setSearchMobile("");
+                    setSearchPlace("");
+                    setFilterDate("");
+                    setAppliedFilters({
+                      name: "",
+                      mobile: "",
+                      place: "",
+                      date: "",
+                    });
+                  }}
+                  style={{
+                    padding: "0.5rem 1rem",
+                    fontSize: "0.875rem",
+                    fontWeight: 500,
+                    borderRadius: "0.375rem",
+                    border: "1px solid #d1d5db",
+                    backgroundColor: "#ffffff",
+                    color: "#374151",
+                    cursor: "pointer",
+                  }}
+                >
+                  Clear Filters
+                </button>
+              )}
+          </div>
         </div>
       )}
 
@@ -1282,6 +1337,25 @@ export default function AllJobcards() {
               </div>
             </div>
           ))}
+          {hasMore && (
+            <div style={{ display: "flex", justifyContent: "center" }}>
+              <button
+                type="button"
+                onClick={() => fetchFinalizedJobcards(jobcards.length / 25 + 1, true)}
+                disabled={loadingMore}
+                style={{
+                  padding: "0.65rem 1.25rem",
+                  border: "1px solid #3b82f6",
+                  borderRadius: "0.375rem",
+                  backgroundColor: "#fff",
+                  color: "#2563eb",
+                  cursor: loadingMore ? "wait" : "pointer",
+                }}
+              >
+                {loadingMore ? "Loading..." : "Load more jobcards"}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

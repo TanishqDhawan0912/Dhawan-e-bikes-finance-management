@@ -4064,6 +4064,20 @@ textarea {
   gap: 0.4rem;
 }
 
+.customer-delete-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.2rem;
+  padding: 0.4rem;
+  background: #dc2626;
+  color: #fff;
+}
+
+.customer-delete-button:hover {
+  background: #b91c1c;
+}
+
 .active-row {
   background: #eff6ff;
 }

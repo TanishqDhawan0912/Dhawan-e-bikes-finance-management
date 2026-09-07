@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { FiTrash2 } from "react-icons/fi";
 import { fetchWithRetry } from "../config/api";
 
 function formatMoney(value) {
@@ -49,6 +50,9 @@ export default function Customers() {
   const [customers, setCustomers] = useState([]);
   const [isLoadingCustomers, setIsLoadingCustomers] = useState(false);
   const [customerError, setCustomerError] = useState("");
+  const [customerPage, setCustomerPage] = useState(1);
+  const [hasMoreCustomers, setHasMoreCustomers] = useState(false);
+  const customerRequestId = useRef(0);
 
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [history, setHistory] = useState([]);
@@ -95,22 +99,32 @@ export default function Customers() {
     );
   }, [history]);
 
-  const fetchCustomers = async (searchText = "") => {
+  const fetchCustomers = async (searchText = "", page = 1, append = false) => {
+    const requestId = ++customerRequestId.current;
     try {
       setIsLoadingCustomers(true);
       setCustomerError("");
       const query = String(searchText || "").trim();
-      const endpoint = query
-        ? `/customers?search=${encodeURIComponent(query)}`
-        : "/customers";
+      const endpoint = `/customers?${new URLSearchParams({
+        ...(query ? { search: query } : {}),
+        page: String(page),
+        limit: "25",
+      }).toString()}`;
       const res = await fetchWithRetry(endpoint, { method: "GET" });
       const data = await res.json();
-      setCustomers(Array.isArray(data) ? data : []);
+      if (requestId !== customerRequestId.current) return;
+      const nextCustomers = Array.isArray(data) ? data : data?.customers || [];
+      setCustomers((current) =>
+        append ? [...current, ...nextCustomers] : nextCustomers,
+      );
+      setCustomerPage(page);
+      setHasMoreCustomers(Boolean(data?.hasMore));
     } catch (error) {
+      if (requestId !== customerRequestId.current) return;
       setCustomerError(error?.message || "Failed to load customers");
-      setCustomers([]);
+      if (!append) setCustomers([]);
     } finally {
-      setIsLoadingCustomers(false);
+      if (requestId === customerRequestId.current) setIsLoadingCustomers(false);
     }
   };
 
@@ -174,7 +188,7 @@ export default function Customers() {
 
   const onSearchSubmit = (e) => {
     e.preventDefault();
-    fetchCustomers(search);
+    fetchCustomers(search, 1);
   };
 
   const onCreateOrUpdateCustomer = async (e) => {
@@ -222,7 +236,7 @@ export default function Customers() {
         scootyModel: "",
       });
       setEditingCustomerId(null);
-      await fetchCustomers(search);
+      await fetchCustomers(search, 1);
       if (data?.customer?._id) {
         await fetchHistory(data.customer._id);
       }
@@ -260,6 +274,34 @@ export default function Customers() {
       scootyModel: "",
     });
     setSaveMessage("");
+  };
+
+  const deleteCustomer = async (customer) => {
+    const confirmed = window.confirm(
+      `Delete customer ${customer.name}? Their jobcard history will be kept.`,
+    );
+    if (!confirmed) return;
+
+    try {
+      const response = await fetchWithRetry(`/customers/${customer._id}`, {
+        method: "DELETE",
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.message || "Failed to delete customer");
+      }
+
+      if (selectedCustomerId === customer._id) {
+        setSelectedCustomer(null);
+        setHistory([]);
+      }
+      if (editingCustomerId === customer._id) {
+        cancelEditingCustomer();
+      }
+      await fetchCustomers(search);
+    } catch (error) {
+      setCustomerError(error?.message || "Failed to delete customer");
+    }
   };
 
   const returnToCustomerFound = () => {
@@ -574,6 +616,15 @@ export default function Customers() {
                     >
                       View Details / Print QR
                     </button>
+                    <button
+                      className="btn btn-danger btn-small customer-delete-button"
+                      onClick={() => deleteCustomer(c)}
+                      type="button"
+                      title="Delete customer"
+                      aria-label={`Delete customer ${c.name}`}
+                    >
+                      <FiTrash2 aria-hidden="true" />
+                    </button>
                   </div>
                 </td>
               </tr>
@@ -586,6 +637,19 @@ export default function Customers() {
           </tbody>
         </table>
       </div>
+
+      {hasMoreCustomers ? (
+        <div className="customer-load-more">
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={() => fetchCustomers(search, customerPage + 1, true)}
+            disabled={isLoadingCustomers}
+          >
+            {isLoadingCustomers ? "Loading..." : "Load more customers"}
+          </button>
+        </div>
+      ) : null}
 
       <section className="customer-history-panel">
         <div className="customer-history-header">
