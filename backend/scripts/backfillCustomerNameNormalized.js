@@ -55,24 +55,29 @@ async function run() {
     `[migrate:customer-identity] Backfilled normalized customer fields: matched=${matched}, modified=${modified}`,
   );
 
-  // Drop the old single-field unique index on mobileNormalized if present, and
-  // let Mongoose create the new compound { mobileNormalized, nameNormalized } index.
+  // Drop legacy unique indexes that conflict with the current customer identity.
+  // Place is descriptive, not part of uniqueness; identity is mobile + name.
   const collection = Customer.collection;
   const indexes = await collection.indexes();
-  const staleIndex = indexes.find(
+  const staleIndexes = indexes.filter(
     (idx) =>
       idx.unique &&
       idx.key &&
-      Object.keys(idx.key).length === 1 &&
-      idx.key.mobileNormalized === 1,
+      ((Object.keys(idx.key).length === 1 &&
+        idx.key.mobileNormalized === 1) ||
+        (Object.keys(idx.key).length === 2 &&
+          idx.key.name === 1 &&
+          idx.key.place === 1)),
   );
-  if (staleIndex) {
+  for (const staleIndex of staleIndexes) {
     console.log(
       `[migrate:customer-identity] Dropping stale unique index: ${staleIndex.name}`,
     );
     await collection.dropIndex(staleIndex.name);
   }
 
+  // Let Mongoose create the current non-unique search indexes and the unique
+  // compound { mobileNormalized, nameNormalized } index.
   await Customer.syncIndexes();
   console.log("[migrate:customer-identity] Indexes synced.");
 
